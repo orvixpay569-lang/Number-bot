@@ -1,52 +1,55 @@
-# ORVIX TG&WP STORE
+# ORVIX TG&WP STORE — Payment Fix Build
 
 Node.js + Telegraf + Firebase Realtime Database + ORVIX PAY.
 
-## Requirements
-- Node.js 18+
-- Telegram bot token from BotFather
-- Firebase project with Realtime Database enabled
-- Firebase service-account JSON
-- ORVIX PAY API key
-- Public HTTPS URL for payment callback
+## Render settings
+- Service: Web Service
+- Root Directory: leave blank
+- Build Command: `npm install`
+- Start Command: `npm start`
 
-## Setup
-1. Extract the ZIP and open this folder in a terminal.
-2. Run `npm install`.
-3. Copy `.env.example` to `.env` and fill every required value.
-4. Download a Firebase service-account JSON and save it as `serviceAccount.json`.
-5. In Firebase Realtime Database rules, deny client access. This bot accesses the database using Admin SDK:
-   ```json
-   {
-     "rules": {
-       ".read": false,
-       ".write": false
-     }
-   }
-   ```
-6. Set `PAYMENT_REDIRECT_URL` to `https://YOUR-DOMAIN/payment-return`.
-7. Run `npm start`.
+## Files
+All JavaScript files are at repository root. Do not put them inside another `src` folder for this build.
 
-## First admin
-Set `OWNER_ID` to your numeric Telegram user ID. Use `/id` with the bot to see your ID.
+## Render environment variables
+Set `BOT_TOKEN`, `OWNER_ID`, `FIREBASE_DATABASE_URL`, `FIREBASE_SERVICE_ACCOUNT_PATH`, `ORVIX_API_KEY`, `ORVIX_BASE_URL`, `PUBLIC_BASE_URL`, `PAYMENT_REDIRECT_URL`, `DEFAULT_LANGUAGE`, `STORE_NAME`, and `SUPPORT_USERNAME` as needed.
 
-## Admin commands
-- `/admin` — open admin panel
-- `/id` — show your Telegram ID
-- `/help` — help
+Use a Render Secret File named `serviceAccount.json` containing a newly generated Firebase Admin service-account JSON. Set:
+`FIREBASE_SERVICE_ACCOUNT_PATH=/etc/secrets/serviceAccount.json`
 
-Admin panel supports adding/editing/deleting categories and products, managing stock status, users, channel gate, T&C, custom buttons, broadcast and order status.
+Set `PAYMENT_REDIRECT_URL` to exactly:
+`https://YOUR-RENDER-SERVICE.onrender.com/payment-return`
 
-## Product safety
-Use this store for lawful digital products and services that you own or are authorized to distribute. Do not list third-party account credentials, OTPs, access tokens, or accounts obtained without authorization.
+## Payment flow
+1. The bot creates an ORVIX PAY order and stores it under `paymentOrders/{orderId}`.
+2. The user pays using the Pay Now button.
+3. The user can press Check Payment; the return URL also checks status.
+4. The server independently requests ORVIX PAY `order-status`. It never trusts `zp_result` from the browser.
+5. Only provider status `success` credits the wallet.
+6. Wallet balance, credit ledger and transaction history are updated in one Firebase root transaction, keyed by provider order ID. Repeated checks/callbacks do not credit the same order twice.
 
-## ORVIX PAY flow
-The bot creates an order server-side, stores the pending payment, and sends the payment URL. The callback endpoint independently checks `/api/developer/order-status/:orderId` using `X-OrvixAPI-Key`. It does not trust `zp_result`. Wallet credit is idempotent per provider order ID.
+## Firebase rules
+For this server-side Admin SDK application, client rules can deny public access:
+```json
+{
+  "rules": {
+    ".read": false,
+    ".write": false
+  }
+}
+```
 
-## Production checklist
-- Use HTTPS and a stable host.
-- Keep `.env` and `serviceAccount.json` private.
-- Set Firebase rules to deny public reads/writes.
-- Use a unique strong bot token and rotate exposed credentials.
-- Test payments using small amounts before launch.
-- Configure a support contact and force-join channel in Admin.
+## Important
+- Never upload `.env` or `serviceAccount.json` to GitHub.
+- Revoke any credentials exposed in screenshots/chat and replace them with new values.
+- Test with a small amount before production.
+- This project is for lawful digital goods/services that you own or are authorized to distribute. Do not use it to trade third-party account credentials or one-time login codes.
+
+## Product management update
+
+Admin → Add Product now uses a guided button/text flow:
+1. Choose an existing category by its display name (the database category key is selected internally; admins do not type category IDs).
+2. Enter product name, price, description, choose a country, and enter stock.
+3. The product is saved and a new-product announcement is automatically sent to registered, unblocked users.
+
+Admin → Broadcast remains available for manually sending a custom announcement. The completion report shows sent, failed, and blocked/skipped counts. Country is a catalogue label; use this store only for lawful digital goods/services and do not list accounts, credentials, or login/OTP access.

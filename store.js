@@ -21,19 +21,59 @@ async function ensureUser(ctx) {
   return user;
 }
 async function creditWallet(userId, amount, orderId) {
-  const safeId = String(orderId).replace(/[.#$/\[\]]/g, '_');
-  const paymentRef = ref(`creditedPayments/${safeId}`);
-  const result = await paymentRef.transaction(current => current || {
-    userId: String(userId), amount: Number(amount), creditedAt: Date.now()
-  });
-  if (!result.committed || !result.snapshot.val() || result.snapshot.val().userId !== String(userId)) {
-    return false;
+  const uid = String(userId);
+  const oid = String(orderId);
+  const value = Number(amount);
+  if (!uid || !oid || !Number.isFinite(value) || value <= 0) {
+    throw new Error('Invalid wallet credit details');
   }
-  const walletRef = ref(`users/${userId}/balance`);
-  await walletRef.transaction(current => Number(current || 0) + Number(amount));
-  await ref(`transactions/${userId}`).push({
-    type: 'credit', amount: Number(amount), reference: String(orderId), createdAt: Date.now()
+
+  // Use a deterministic, Firebase-safe key for the provider order ID.
+  const safeId = Buffer.from(oid, 'utf8').toString('base64url');
+  const rootRef = ref();
+  let applied = false;
+
+  // A single root transaction makes the ledger entry and balance increment
+  // atomic. Repeated callbacks / manual checks cannot credit the same order twice.
+  const result = await rootRef.transaction(root => {
+    applied = false;
+    root = root || {};
+    root.creditedPayments = root.creditedPayments || {};
+    root.users = root.users || {};
+    root.transactions = root.transactions || {};
+
+    if (root.creditedPayments[safeId]) return root;
+
+    const user = root.users[uid] || { id: uid, balance: 0 };
+    const currentBalance = Number(user.balance || 0);
+    const newBalance = Math.round((currentBalance + value) * 100) / 100;
+    user.balance = newBalance;
+    root.users[uid] = user;
+    root.creditedPayments[safeId] = {
+      userId: uid,
+      amount: value,
+      reference: oid,
+      status: 'success',
+      creditedAt: Date.now()
+    };
+    root.transactions[uid] = root.transactions[uid] || {};
+    root.transactions[uid][safeId] = {
+      type: 'credit',
+      amount: value,
+      reference: oid,
+      createdAt: Date.now()
+    };
+    applied = true;
+    return root;
   });
-  return true;
+
+  const finalRoot = result.snapshot.val() || {};
+  const finalBalance = Number(finalRoot.users?.[uid]?.balance || 0);
+  return {
+    credited: Boolean(result.committed && applied),
+    alreadyCredited: Boolean(finalRoot.creditedPayments?.[safeId] && !applied),
+    balance: finalBalance
+  };
 }
+
 module.exports = { getUser, ensureUser, creditWallet };
