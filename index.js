@@ -77,7 +77,8 @@ function adminKeyboard() {
   return Markup.inlineKeyboard([
     [Markup.button.callback('📊 Dashboard', 'adm_stats'), Markup.button.callback('👥 Users', 'adm_users')],
     [Markup.button.callback('➕ Add Category', 'adm_addcat'), Markup.button.callback('➕ Add Product', 'adm_addprod')],
-    [Markup.button.callback('📦 Products', 'adm_products'), Markup.button.callback('🧾 Orders', 'adm_orders')],
+    [Markup.button.callback('📦 Manage Products', 'adm_products'), Markup.button.callback('🧾 Show Orders', 'adm_orders')],
+    [Markup.button.callback('📂 Categories', 'adm_categories'), Markup.button.callback('👤 Manage Users', 'adm_users')],
     [Markup.button.callback('📣 Broadcast', 'adm_broadcast'), Markup.button.callback('📢 Force Join', 'adm_channels')],
     [Markup.button.callback('📜 Edit T&C', 'adm_terms'), Markup.button.callback('🔘 Custom Buttons', 'adm_buttons')],
     [Markup.button.callback('⬅️ Main Menu', 'home')]
@@ -277,6 +278,23 @@ bot.on('text', async ctx => {
     }
     return ctx.reply(`✅ Product added: ${product.name}\nPrice: ₹${product.price}\nCountry: ${product.country}\nStock: ${product.stock}\nProduct ref: ${item.key}\n\n${report}`, adminKeyboard());
   }
+  if (state.type === 'edit_product_field') {
+    const { productId, field } = state;
+    let parsed = value;
+    if (field === 'price') { parsed = Number(value); if (!Number.isFinite(parsed) || parsed <= 0) return ctx.reply('Enter a valid price greater than zero:'); }
+    if (field === 'stock') { parsed = Number(value); if (!Number.isInteger(parsed) || parsed < 0) return ctx.reply('Enter stock as a whole number (0 or more):'); }
+    if (field === 'name' && (value.length < 2 || value.length > 80)) return ctx.reply('Name must be 2–80 characters. Send again:');
+    if (field === 'description' && value.length > 1000) return ctx.reply('Description must be under 1000 characters. Send again:');
+    await ref(`products/${productId}`).update({ [field]: parsed, updatedAt: Date.now() });
+    pending.delete(ctx.from.id);
+    return ctx.reply(`✅ Product ${field} updated.`, adminKeyboard());
+  }
+  if (state.type === 'rename_category') {
+    if (value.length < 2 || value.length > 60) return ctx.reply('Category name must be 2–60 characters. Send again:');
+    await ref(`categories/${state.categoryId}`).update({ name: value, updatedAt: Date.now() });
+    pending.delete(ctx.from.id);
+    return ctx.reply('✅ Category renamed.', adminKeyboard());
+  }
   if (state.type === 'terms') {
     await ref('settings/terms').set(value); pending.delete(ctx.from.id);
     return ctx.reply('Terms updated.', adminKeyboard());
@@ -330,10 +348,15 @@ bot.action(/^prodcat_(.+)$/, async ctx => {
 bot.action(/^prod_country_(.+)$/, async ctx => {
   await ctx.answerCbQuery(); if (!isAdmin(ctx.from.id)) return;
   const state = pending.get(ctx.from.id);
-  if (!state || state.type !== 'product_country') return ctx.reply('Product setup expired. Start Add Product again.');
+  if (!state || !['product_country','edit_product_country'].includes(state.type)) return ctx.reply('Product setup expired. Start again.');
   let country;
   try { country = Buffer.from(ctx.match[1], 'base64url').toString('utf8'); } catch { return ctx.reply('Invalid country. Try again.'); }
   if (!COUNTRY_OPTIONS.some(([, value]) => value === country)) return ctx.reply('Invalid country selection.');
+  if (state.type === 'edit_product_country') {
+    await ref(`products/${state.productId}`).update({ country, updatedAt: Date.now() });
+    pending.delete(ctx.from.id);
+    return ctx.reply('✅ Product country updated.', adminKeyboard());
+  }
   state.product.country = country; state.type = 'product_stock';
   return ctx.reply('Send available stock quantity (whole number; use 0 for out of stock):');
 });
@@ -344,13 +367,108 @@ bot.action('adm_cancel_product', async ctx => {
 bot.action('adm_products', async ctx => {
   await ctx.answerCbQuery(); if (!isAdmin(ctx.from.id)) return;
   const snap = await ref('products').get(); const products = snap.val() || {};
-  await ctx.reply(Object.entries(products).map(([id,p]) => `${p.name} | ₹${p.price} | ${p.country || 'Global'} | stock ${p.stock} | ref ${id}`).join('\n') || 'No products.', adminKeyboard());
+  const entries = Object.entries(products).slice(-40).reverse();
+  if (!entries.length) return ctx.reply('No products found.', adminKeyboard());
+  const rows = entries.map(([id, p]) => [Markup.button.callback(`${p.active === false ? '⛔' : '🟢'} ${String(p.name).slice(0, 32)} · ₹${p.price}`, `adm_product_${id}`)]);
+  rows.push([Markup.button.callback('➕ Add Product', 'adm_addprod')], [Markup.button.callback('⬅️ Admin Panel', 'admin')]);
+  return ctx.reply('📦 Product Manager — select a product to edit or delete:', Markup.inlineKeyboard(rows));
+});
+bot.action(/^adm_product_(.+)$/, async ctx => {
+  await ctx.answerCbQuery(); if (!isAdmin(ctx.from.id)) return;
+  const id = ctx.match[1], snap = await ref(`products/${id}`).get();
+  if (!snap.exists()) return ctx.reply('Product not found.');
+  const p = snap.val();
+  return ctx.reply(`📦 <b>${escapeHtml(p.name)}</b>\nPrice: ₹${p.price}\nCountry: ${escapeHtml(p.country || 'Global')}\nStock: ${p.stock}\nStatus: ${p.active === false ? 'Disabled' : 'Active'}\nDescription: ${escapeHtml(p.description || '-')}`, {
+    parse_mode: 'HTML', ...Markup.inlineKeyboard([
+      [Markup.button.callback('✏️ Edit Name', `editprod_${id}_name`), Markup.button.callback('💰 Edit Price', `editprod_${id}_price`)],
+      [Markup.button.callback('📝 Edit Description', `editprod_${id}_description`)],
+      [Markup.button.callback('🌍 Edit Country', `editprod_${id}_country`), Markup.button.callback('📦 Edit Stock', `editprod_${id}_stock`)],
+      [Markup.button.callback(p.active === false ? '🟢 Enable' : '⛔ Disable', `toggleprod_${id}`)],
+      [Markup.button.callback('🗑️ Delete Product', `delprod_${id}`)],
+      [Markup.button.callback('⬅️ Product List', 'adm_products')]
+    ])
+  });
+});
+for (const field of ['name','price','description','stock']) {
+  bot.action(new RegExp(`^editprod_(.+)_${field}$`), async ctx => {
+    await ctx.answerCbQuery(); if (!isAdmin(ctx.from.id)) return;
+    const id = ctx.match[1];
+    pending.set(ctx.from.id, { type: 'edit_product_field', productId: id, field });
+    return ctx.reply(`Send new product ${field}:`);
+  });
+}
+bot.action(/^editprod_(.+)_country$/, async ctx => {
+  await ctx.answerCbQuery(); if (!isAdmin(ctx.from.id)) return;
+  pending.set(ctx.from.id, { type: 'edit_product_country', productId: ctx.match[1] });
+  return ctx.reply('Choose new country:', countryKeyboard());
+});
+bot.action(/^toggleprod_(.+)$/, async ctx => {
+  await ctx.answerCbQuery(); if (!isAdmin(ctx.from.id)) return;
+  const r = ref(`products/${ctx.match[1]}`), snap = await r.get();
+  if (!snap.exists()) return ctx.reply('Product not found.');
+  const active = snap.val().active !== false;
+  await r.update({ active: !active, updatedAt: Date.now() });
+  return ctx.reply(`Product ${active ? 'disabled' : 'enabled'}.`, adminKeyboard());
+});
+bot.action(/^delprod_(.+)$/, async ctx => {
+  await ctx.answerCbQuery(); if (!isAdmin(ctx.from.id)) return;
+  return ctx.reply('Are you sure you want to permanently delete this product?', Markup.inlineKeyboard([
+    [Markup.button.callback('✅ Yes, delete', `confirmdelprod_${ctx.match[1]}`), Markup.button.callback('Cancel', `adm_product_${ctx.match[1]}`)]
+  ]));
+});
+bot.action(/^confirmdelprod_(.+)$/, async ctx => {
+  await ctx.answerCbQuery(); if (!isAdmin(ctx.from.id)) return;
+  await ref(`products/${ctx.match[1]}`).remove();
+  return ctx.reply('🗑️ Product deleted.', adminKeyboard());
 });
 bot.action('adm_orders', async ctx => {
   await ctx.answerCbQuery(); if (!isAdmin(ctx.from.id)) return;
   const snap = await ref('orders').get(); const orders = snap.val() || {};
-  await ctx.reply(Object.entries(orders).slice(-30).map(([id,o]) => `${id} | ${o.productName} | ${o.status} | user ${o.userId}`).join('\n') || 'No orders.', adminKeyboard());
+  const entries = Object.entries(orders).slice(-40).reverse();
+  if (!entries.length) return ctx.reply('No orders found.', adminKeyboard());
+  const rows = entries.map(([id, o]) => [Markup.button.callback(`${String(o.status || 'new').toUpperCase()} · ${String(o.productName || 'Order').slice(0,24)} · ${id.slice(-6)}`, `adm_order_${id}`)]);
+  rows.push([Markup.button.callback('⬅️ Admin Panel', 'admin')]);
+  return ctx.reply('🧾 Order Manager — select an order:', Markup.inlineKeyboard(rows));
 });
+bot.action(/^adm_order_(.+)$/, async ctx => {
+  await ctx.answerCbQuery(); if (!isAdmin(ctx.from.id)) return;
+  const id = ctx.match[1], snap = await ref(`orders/${id}`).get();
+  if (!snap.exists()) return ctx.reply('Order not found.');
+  const o = snap.val();
+  return ctx.reply(`🧾 ORDER ${id}\nProduct: ${o.productName}\nAmount: ₹${o.amount}\nUser: ${o.userId}\nStatus: ${o.status}\nCreated: ${new Date(o.createdAt || Date.now()).toLocaleString('en-IN')}`, Markup.inlineKeyboard([
+    [Markup.button.callback('🟡 Pending', `orderstatus_${id}_pending`), Markup.button.callback('🔵 Processing', `orderstatus_${id}_processing`)],
+    [Markup.button.callback('✅ Completed', `orderstatus_${id}_completed`), Markup.button.callback('❌ Cancelled', `orderstatus_${id}_cancelled`)],
+    [Markup.button.callback('⬅️ All Orders', 'adm_orders')]
+  ]));
+});
+bot.action(/^orderstatus_(.+)_(pending|processing|completed|cancelled)$/, async ctx => {
+  await ctx.answerCbQuery(); if (!isAdmin(ctx.from.id)) return;
+  const id = ctx.match[1], status = ctx.match[2], orderRef = ref(`orders/${id}`), snap = await orderRef.get();
+  if (!snap.exists()) return ctx.reply('Order not found.');
+  await orderRef.update({ status, updatedAt: Date.now(), updatedBy: String(ctx.from.id) });
+  const order = snap.val();
+  try { await bot.telegram.sendMessage(order.userId, `📦 Your order ${id} status is now: ${status.toUpperCase()}`); } catch {}
+  return ctx.reply(`Order status updated to ${status}.`, adminKeyboard());
+});
+bot.action('adm_categories', async ctx => {
+  await ctx.answerCbQuery(); if (!isAdmin(ctx.from.id)) return;
+  const snap = await ref('categories').get(), cats = snap.val() || {};
+  const rows = Object.entries(cats).map(([id,c]) => [Markup.button.callback(`${c.active === false ? '⛔' : '📂'} ${c.name}`, `adm_cat_${id}`)]);
+  rows.push([Markup.button.callback('➕ Add Category', 'adm_addcat')], [Markup.button.callback('⬅️ Admin Panel', 'admin')]);
+  return ctx.reply('Category manager:', Markup.inlineKeyboard(rows));
+});
+bot.action(/^adm_cat_(.+)$/, async ctx => {
+  await ctx.answerCbQuery(); if (!isAdmin(ctx.from.id)) return;
+  const id = ctx.match[1], r = ref(`categories/${id}`), snap = await r.get();
+  if (!snap.exists()) return ctx.reply('Category not found.');
+  return ctx.reply(`Category: ${snap.val().name}`, Markup.inlineKeyboard([
+    [Markup.button.callback('✏️ Rename', `renamecat_${id}`), Markup.button.callback(snap.val().active === false ? 'Enable' : 'Disable', `togglecat_${id}`)],
+    [Markup.button.callback('🗑️ Delete', `deletecat_${id}`)], [Markup.button.callback('⬅️ Categories', 'adm_categories')]
+  ]));
+});
+bot.action(/^renamecat_(.+)$/, async ctx => { await ctx.answerCbQuery(); if (!isAdmin(ctx.from.id)) return; pending.set(ctx.from.id,{type:'rename_category',categoryId:ctx.match[1]}); return ctx.reply('Send new category name:'); });
+bot.action(/^togglecat_(.+)$/, async ctx => { await ctx.answerCbQuery(); if (!isAdmin(ctx.from.id)) return; const r=ref(`categories/${ctx.match[1]}`), s=await r.get(); if (!s.exists()) return ctx.reply('Not found.'); await r.update({active:s.val().active===false,updatedAt:Date.now()}); return ctx.reply('Category status updated.',adminKeyboard()); });
+bot.action(/^deletecat_(.+)$/, async ctx => { await ctx.answerCbQuery(); if (!isAdmin(ctx.from.id)) return; const id=ctx.match[1], products=await ref('products').orderByChild('categoryId').equalTo(id).get(); if (products.exists()) return ctx.reply('Cannot delete: this category still has products. Move or delete those products first.'); await ref(`categories/${id}`).remove(); return ctx.reply('Category deleted.',adminKeyboard()); });
 bot.action('adm_broadcast', async ctx => { await ctx.answerCbQuery(); if (isAdmin(ctx.from.id)) { pending.set(ctx.from.id,{type:'broadcast'}); await ctx.reply('Send broadcast text:'); } });
 bot.action('adm_terms', async ctx => { await ctx.answerCbQuery(); if (isAdmin(ctx.from.id)) { pending.set(ctx.from.id,{type:'terms'}); await ctx.reply('Send new Terms & Conditions:'); } });
 bot.action('adm_channels', async ctx => { await ctx.answerCbQuery(); if (isAdmin(ctx.from.id)) { pending.set(ctx.from.id,{type:'channels'}); await ctx.reply('Send channel usernames separated by commas, e.g. @channel1,@channel2. Bot must be admin in each channel.'); } });
